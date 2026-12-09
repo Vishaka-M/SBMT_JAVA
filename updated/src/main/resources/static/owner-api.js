@@ -202,7 +202,11 @@ async function ownerFetch(url, options = {}) {
             const order = [...read('transportOrders'), ...read('approvedOrders')].find(o => o.shipmentId === id);
             if (!order) throw new Error('Order not found. Refresh the page.');
             const updated = { ...order, status };
-            if (status === 'Delivered') updated.deliveredDate = new Date().toLocaleDateString('en-IN');
+            if (status === 'Delivered' && (order.status !== 'Delivered' || !order.deliveredDate)) {
+                updated.deliveredDate = new Intl.DateTimeFormat('sv-SE', {
+                    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
+                }).format(new Date());
+            }
             await api(base + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(updated) });
             if (order.assignedDriverId && typeof updateDriverStatus === 'function') {
                 if (status === 'In Transit') await updateDriverStatus(order.assignedDriverId, 'intransit');
