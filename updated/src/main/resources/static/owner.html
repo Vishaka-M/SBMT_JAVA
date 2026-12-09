@@ -1338,11 +1338,17 @@
             <div class="tab-content" id="reports">
                 <div class="card">
                     <div class="card-header">
-                        <h2>Weekly Reports</h2>
+                        <h2>Reports</h2>
                         <div>
-                            <label>From <input type="date" id="reportStart"></label>
-                            <label>To <input type="date" id="reportEnd"></label>
-                            <button class="btn btn-primary" onclick="generateWeeklyReport()">Generate New Report</button>
+                            <label>Report type
+                                <select id="reportType">
+                                    <option value="daily">Daily</option>
+                                    <option value="weekly" selected>Weekly</option>
+                                    <option value="monthly">Monthly</option>
+                                </select>
+                            </label>
+                            <label>Report date <input type="date" id="reportStart"></label>
+                            <button class="btn btn-primary" onclick="generateTransportReport()">Generate New Report</button>
                             <button class="btn btn-secondary" onclick="exportReport('pdf')">Export as PDF</button>
                             <button class="btn btn-secondary" onclick="exportReport('excel')">Export CSV for Excel</button>
                         </div>
@@ -1355,8 +1361,8 @@
                         <div style="text-align: center; padding: 50px 20px;">
                             <i class="fas fa-file-alt" style="font-size: 48px; color: #ccc; margin-bottom: 15px;"></i>
                             <h3>No Reports Generated Yet</h3>
-                            <p>Generate your first weekly report to view detailed statistics on orders, revenue, and commission.</p>
-                            <button class="btn btn-primary" style="margin-top: 15px;" onclick="generateWeeklyReport()">Generate First Report</button>
+                            <p>Generate a report to see orders, completed trips, and payments.</p>
+                            <button class="btn btn-primary" style="margin-top: 15px;" onclick="generateTransportReport()">Generate First Report</button>
                         </div>
                     </div>
                     
@@ -2572,7 +2578,7 @@
                 
                 const payment = paymentStatusControl(order);
                 connectPaymentStatus(payment, order, () => {
-                    if (reportExport) return generateWeeklyReport(reportExport.first, reportExport.last);
+                    if (reportExport) return generateTransportReport(reportExport.first, reportExport.last);
                 });
                 row.querySelector('[data-payment-status]').append(payment);
                 ordersTableBody.appendChild(row);
@@ -3166,13 +3172,14 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
             }, 1000);
         }
 
-        async function generateWeeklyReport(selectedStart, selectedEnd) {
+        async function generateTransportReport(selectedStart, selectedEnd) {
             const feedback = document.getElementById('reportFeedback');
             feedback.textContent = 'Generating report…';
             try {
                 const now = new Date();
-                const first = selectedStart ?? document.getElementById('reportStart').value;
-                const last = selectedEnd ?? document.getElementById('reportEnd').value;
+                const type = selectedEnd ? reportExport.type : document.getElementById('reportType').value;
+                const date = selectedStart ?? document.getElementById('reportStart').value;
+                const [first, last] = selectedEnd ? [date, selectedEnd] : transportReportRange(type, date);
                 if (!first || !last || first > last) throw new Error('Select a valid date range.');
                 const weekStart = new Date(first + 'T00:00:00Z');
                 const lastDay = new Date(last + 'T00:00:00Z');
@@ -3267,10 +3274,10 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
 
                 const report = document.getElementById('reportListContent');
 
-                reportExport = { csvRows, first, last };
+                reportExport = { csvRows, first, last, type };
                 report.innerHTML = `
             <div class="report-header">
-                <h2>Weekly Report:
+                <h2>${{ daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' }[type]} Report:
                     ${formatDate(weekStart)} -
                     ${formatDate(lastDay)}
                 </h2>
@@ -3327,18 +3334,24 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
                 </table>
             </div>
         `;
+                const trips = orders.filter(order => {
+                    const delivered = completedTripDate(order);
+                    return delivered >= first && delivered <= last;
+                });
+                appendCompletedTrips(report, csvRows, trips, first, last);
+
                 const payments = report.querySelector('[data-order-payments]');
                 for (const order of weeklyOrders) {
                     const row = payments.insertRow();
                     row.insertCell().textContent = order.shipmentId;
                     row.insertCell().textContent = formatBalance(balancePaise(order));
                     const select = paymentStatusControl(order);
-                    connectPaymentStatus(select, order, () => generateWeeklyReport(first, last));
+                    connectPaymentStatus(select, order, () => generateTransportReport(first, last));
                     row.insertCell().append(select);
                     row.insertCell().textContent = formatOwnerProfit(order);
                 }
 
-                feedback.textContent = weeklyOrders.length ? '' : 'No orders found in the selected date range.';
+                feedback.textContent = weeklyOrders.length || trips.length ? '' : 'No orders or completed trips found in this period.';
             } catch (error) {
                 console.error(error);
                 feedback.textContent = 'Unable to generate report. ' + error.message;
@@ -3355,6 +3368,78 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
             return order.timestamp && Number.isFinite(date.getTime()) ? reportDateFormatter.format(date) : '';
         }
 
+        function transportReportRange(type, date) {
+            if (!date) return ['', ''];
+            const start = new Date(date + 'T00:00:00Z');
+            const end = new Date(start);
+            if (type === 'weekly') {
+                start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+                end.setTime(start.getTime());
+                end.setUTCDate(end.getUTCDate() + 6);
+            } else if (type === 'monthly') {
+                start.setUTCDate(1);
+                end.setUTCMonth(end.getUTCMonth() + 1, 0);
+            }
+            return [start, end].map(day => day.toISOString().slice(0, 10));
+        }
+
+        function completedTripDate(order) {
+            if (order.status !== 'Delivered') return '';
+            const date = String(order.deliveredDate ?? '').trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+            const legacy = date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            if (legacy) return [legacy[3], legacy[2].padStart(2, '0'), legacy[1].padStart(2, '0')].join('-');
+            if (!/^\d{1,2} [a-z]{3} \d{4}$/i.test(date)) return '';
+            const parsed = new Date(date + ' UTC');
+            return Number.isFinite(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : '';
+        }
+
+        function appendCompletedTrips(report, csvRows, trips, first, last) {
+            const plates = new Set(trips.map(order => String(order.assignedVehicle ?? '').trim().toUpperCase()).filter(Boolean));
+            const section = document.createElement('section');
+            section.innerHTML = `
+                <h3>Completed Trips</h3>
+                <p>${trips.length} completed trips · ${plates.size} distinct registered vehicles</p>
+                <p>Receipts in period are dated customer payments. Owner amount is estimated profit after driver and direct costs.</p>
+                <div class="table-responsive"><table><thead></thead><tbody></tbody></table></div>
+            `;
+            const headers = ['Delivered date', 'Order ID', 'Company / customer', 'Driver', 'Number plate',
+                'Total recorded received', 'Receipts in period', 'Outstanding amount', 'Driver amount',
+                'Estimated owner amount', 'Payment status'];
+            const table = section.querySelector('table');
+            const header = table.tHead.insertRow();
+            for (const label of headers) {
+                const cell = document.createElement('th');
+                cell.textContent = label;
+                header.append(cell);
+            }
+
+            csvRows.push([], ['Completed trips', trips.length, 'Distinct registered vehicles', plates.size], headers);
+            for (const order of trips) {
+                const periodReceipts = (order.customerPayments || [])
+                    .filter(payment => payment.date >= first && payment.date <= last)
+                    .reduce((sum, payment) => sum + Math.round(Number(payment.amount) * 100), 0);
+                const received = customerCollectedPaise(order);
+                const paymentStatus = isPaymentPaid(order) ? 'Paid' : received > 0 ? 'Partially paid' : 'Pending';
+                const driver = order.driverPayment == null || order.driverPayment === ''
+                    ? null : Math.round(Number(order.driverPayment) * 100);
+                const amounts = [received, periodReceipts, balancePaise(order), driver, ownerProfitPaise(order)];
+                const details = [completedTripDate(order), order.shipmentId, order.companyName || order.customerName,
+                    order.assignedDriver, order.assignedVehicle];
+                const row = table.tBodies[0].insertRow();
+                for (const value of [...details, ...amounts.map(value => value === null ? '—' : formatBalance(value)), paymentStatus]) {
+                    row.insertCell().textContent = value || '—';
+                }
+                csvRows.push([...details, ...amounts.map(value => value === null ? '' : (value / 100).toFixed(2)), paymentStatus]);
+            }
+            if (!trips.length) {
+                const cell = table.tBodies[0].insertRow().insertCell();
+                cell.colSpan = headers.length;
+                cell.textContent = 'No completed trips with a recorded delivery date in this period.';
+            }
+            report.querySelector('.report-summary').after(section);
+        }
+
         function exportReport(format) {
             if (!reportExport) return alert('Generate a report first.');
             if (format === 'pdf') {
@@ -3362,7 +3447,7 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
                 if (!printWindow) return alert('Allow pop-ups to print or save the report as PDF.');
                 printWindow.document.title = 'SBMT Transport Report';
                 const style = printWindow.document.createElement('style');
-                style.textContent = 'body{font:14px system-ui;margin:24px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px;border:1px solid #ccc}';
+                style.textContent = '@page{size:landscape}body{font:12px system-ui;margin:16px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px;border:1px solid #ccc;overflow-wrap:anywhere}tr{break-inside:avoid}';
                 printWindow.document.head.append(style);
                 const printable = document.getElementById('reportListContent').cloneNode(true);
                 for (const select of printable.querySelectorAll('select')) {
@@ -3372,7 +3457,11 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
                 printWindow.print();
                 return;
             }
-            const csv = reportExport.csvRows.map(row => row.join(',')).join('\r\n');
+            const csv = reportExport.csvRows.map(row => row.map(value => {
+                const text = String(value ?? '');
+                const safe = /^[=+@]|^-(?!\d+(?:\.\d+)?$)|^[\t\r\n]/.test(text) ? "'" + text : text;
+                return '"' + safe.replaceAll('"', '""') + '"';
+            }).join(',')).join('\r\n');
             const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
             const link = document.createElement('a');
             link.href = url;
@@ -3554,12 +3643,7 @@ const approvedIndex = approvedOrders.findIndex(o => o.shipmentId === orderId);
             document.addEventListener('visibilitychange', () => {
                 if (!document.hidden) loadDirectory();
             });
-            const today = bookingReportDate({ timestamp: Date.now() });
-            const date = new Date(today + 'T00:00:00Z');
-            date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
-            document.getElementById('reportStart').value = date.toISOString().slice(0, 10);
-            date.setUTCDate(date.getUTCDate() + 6);
-            document.getElementById('reportEnd').value = date.toISOString().slice(0, 10);
+            document.getElementById('reportStart').value = bookingReportDate({ timestamp: Date.now() });
             renderDirectory();
         }
 
