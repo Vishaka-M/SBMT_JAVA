@@ -981,6 +981,42 @@
             margin-bottom: 15px;
             display: inline-block;
         }
+        /* Keep the active dashboard within the space beside the sidebar. */
+        .main-content:has(> #dashboard.active) {
+            min-width: 0;
+        }
+
+        #dashboard .stats-container {
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+            gap: 14px;
+            margin-bottom: 20px;
+        }
+
+        #dashboard .stat-card {
+            gap: 10px;
+            padding: 14px;
+        }
+
+        #dashboard .stat-card .icon {
+            flex-shrink: 0;
+        }
+
+        #dashboard .charts-container {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            margin-bottom: 20px;
+        }
+
+        #dashboard .dashboard-chart {
+            position: relative;
+            height: clamp(180px, 28vh, 280px);
+        }
+
+        @media (max-width: 992px) {
+            #dashboard .charts-container {
+                grid-template-columns: minmax(0, 1fr);
+            }
+        }
+
     </style>
 </head>
 <body>
@@ -1110,13 +1146,17 @@
                                 <option value="yearly">Yearly</option>
                             </select>
                         </div>
-                        <canvas id="revenueChart" height="250"></canvas>
+                        <div class="dashboard-chart">
+                            <canvas id="revenueChart"></canvas>
+                        </div>
                     </div>
                     <div class="card">
                         <div class="card-header">
                             <h2>Shipment Status</h2>
                         </div>
-                        <canvas id="shipmentChart" height="250"></canvas>
+                        <div class="dashboard-chart">
+                            <canvas id="shipmentChart"></canvas>
+                        </div>
                     </div>
                 </div>
 
@@ -1889,6 +1929,7 @@
                 },
                 options: {
                     responsive: true,
+                    maintainAspectRatio: false,
                     plugins: {
                         legend: {
                             display: false
@@ -1921,6 +1962,7 @@
                 },
                 options: {
                     responsive: true,
+                    maintainAspectRatio: false,
                     plugins: {
                         legend: {
                             position: 'bottom'
