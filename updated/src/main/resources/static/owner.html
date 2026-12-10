@@ -1140,7 +1140,8 @@
                     <div class="card">
                         <div class="card-header">
                             <h2>Revenue Overview</h2>
-                            <select id="revenueTimeframe" class="form-control" style="width: 120px;" aria-label="Revenue timeframe">
+                            <select id="revenueTimeframe" class="form-control" style="width: 120px;" aria-label="Dashboard chart period">
+                                <option value="daily" selected>Today</option>
                                 <option value="weekly">Weekly</option>
                                 <option value="monthly">Monthly</option>
                                 <option value="yearly">Yearly</option>
@@ -1153,9 +1154,11 @@
                     <div class="card">
                         <div class="card-header">
                             <h2>Shipment Status</h2>
+                            <span>Current status of orders booked in the selected period</span>
                         </div>
                         <div class="dashboard-chart">
                             <canvas id="shipmentChart"></canvas>
+                            <p id="shipmentChartEmpty" style="position:absolute;inset:0;align-content:center;text-align:center" hidden>No orders in this period.</p>
                         </div>
                     </div>
                 </div>
@@ -1916,52 +1919,36 @@
             });
         });
 
-        // Initialize charts
+        let revenueChart;
+        let shipmentChart;
+        const shipmentStatuses = ['Pending', 'Assigned', 'In Transit', 'Delivered'];
+
         function initializeCharts() {
-            // Revenue Chart
-            const revenueCtx = document.getElementById('revenueChart').getContext('2d');
-            const revenueChart = new Chart(revenueCtx, {
-                type: 'line',
+            revenueChart = new Chart(document.getElementById('revenueChart'), {
+                type: 'bar',
                 data: {
-                    labels: ['01 Mar', '02 Mar', '03 Mar', '04 Mar', '05 Mar', '06 Mar', '07 Mar'],
-                    datasets: [{
-                        label: 'Revenue',
-                        data: [42500, 58200, 72300, 65800, 54200, 48700, 43500],
-                        borderColor: '#1a237e',
-                        backgroundColor: 'rgba(26, 35, 126, 0.1)',
-                        tension: 0.4,
-                        fill: true
-                    }]
+                    labels: [],
+                    datasets: [{ label: 'Booked order value', data: [], backgroundColor: '#1a237e' }]
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     plugins: {
-                        legend: {
-                            display: false
-                        }
+                        legend: { display: false },
+                        tooltip: { callbacks: { label: item => formatBalance(Math.round(item.parsed.y * 100)) } }
                     },
                     scales: {
-                        y: {
-                            beginAtZero: true,
-                            ticks: {
-                                callback: function(value) {
-                                    return '₹' + value;
-                                }
-                            }
-                        }
+                        y: { beginAtZero: true, ticks: { callback: value => '₹' + value.toLocaleString('en-IN') } }
                     }
                 }
             });
 
-            // Shipment Status Chart
-            const shipmentCtx = document.getElementById('shipmentChart').getContext('2d');
-            const shipmentChart = new Chart(shipmentCtx, {
+            shipmentChart = new Chart(document.getElementById('shipmentChart'), {
                 type: 'doughnut',
                 data: {
-                    labels: ['Pending', 'Assigned', 'In Transit', 'Delivered'],
+                    labels: shipmentStatuses,
                     datasets: [{
-                        data: [24, 38, 62, 32],
+                        data: [],
                         backgroundColor: ['#f44336', '#2196f3', '#ff9800', '#4caf50'],
                         borderWidth: 0
                     }]
@@ -1969,14 +1956,56 @@
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
-                    plugins: {
-                        legend: {
-                            position: 'bottom'
-                        }
-                    },
+                    plugins: { legend: { position: 'bottom' } },
                     cutout: '70%'
                 }
             });
+            document.getElementById('revenueTimeframe').addEventListener('change', updateDashboardStats);
+        }
+
+        function dashboardPeriod(type, today) {
+            const year = today.slice(0, 4);
+            if (type === 'yearly') return [year + '-01-01', today];
+            const [start] = transportReportRange(type, today);
+            return [start, today];
+        }
+
+        function bookedValuePaise(order) {
+            return Math.round((Number(order.amount) || 0) * 100);
+        }
+
+        function updateDashboardCharts(orders, today) {
+            if (!revenueChart || !shipmentChart) return;
+            const type = document.getElementById('revenueTimeframe').value;
+            const [first, last] = dashboardPeriod(type, today);
+            const monthlyBuckets = type === 'yearly';
+            const totals = new Map();
+            const axisDate = new Intl.DateTimeFormat('en-IN', monthlyBuckets
+                ? { month: 'short', timeZone: 'UTC' }
+                : { day: 'numeric', month: 'short', timeZone: 'UTC' });
+            for (const day = new Date(first + 'T00:00:00Z'); day.toISOString().slice(0, 10) <= last;) {
+                totals.set(day.toISOString().slice(0, 10), 0);
+                if (monthlyBuckets) day.setUTCMonth(day.getUTCMonth() + 1);
+                else day.setUTCDate(day.getUTCDate() + 1);
+            }
+
+            const counts = new Map(shipmentStatuses.map(status => [status, 0]));
+            for (const order of orders) {
+                const date = bookingReportDate(order);
+                if (date < first || date > last || order.status === 'Cancelled') continue;
+                const bucket = monthlyBuckets ? date.slice(0, 7) + '-01' : date;
+                totals.set(bucket, totals.get(bucket) + bookedValuePaise(order));
+                if (counts.has(order.status)) counts.set(order.status, counts.get(order.status) + 1);
+            }
+
+            revenueChart.data.labels = Array.from(totals.keys(), date => axisDate.format(new Date(date + 'T00:00:00Z')));
+            revenueChart.data.datasets[0].data = Array.from(totals.values(), paise => paise / 100);
+            shipmentChart.data.datasets[0].data = Array.from(counts.values());
+            const hasShipments = shipmentChart.data.datasets[0].data.some(Boolean);
+            document.getElementById('shipmentChart').style.visibility = hasShipments ? 'visible' : 'hidden';
+            document.getElementById('shipmentChartEmpty').hidden = hasShipments;
+            revenueChart.update();
+            shipmentChart.update();
         }
 
         // Set up tab switching
@@ -2335,14 +2364,15 @@
             const pendingCount = pendingOrders.length;
             const activeShipments = approvedOrders.filter(order => order.status === 'Assigned' || order.status === 'In Transit').length;
             
-            // Calculate weekly revenue (orders from last 7 days)
-            const oneWeekAgo = new Date();
-            oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
-            
-            const weeklyRevenue = allOrders
-                .filter(order => new Date(order.timestamp) >= oneWeekAgo)
-                .reduce((total, order) => total + order.amount, 0);
-            
+            const today = bookingReportDate({ timestamp: Date.now() });
+            const [weekStart] = dashboardPeriod('weekly', today);
+            const weeklyRevenue = allOrders.reduce((total, order) => {
+                const date = bookingReportDate(order);
+                return date >= weekStart && date <= today && order.status !== 'Cancelled'
+                    ? total + bookedValuePaise(order) : total;
+            }, 0);
+            updateDashboardCharts(allOrders, today);
+
             // Calculate unique clients
             const uniqueClients = new Set(allOrders.map(order => order.customerEmail)).size;
             
@@ -2353,7 +2383,7 @@
             if (statsCards.length >= 4) {
                 statsCards[0].textContent = pendingCount;
                 statsCards[1].textContent = activeShipments;
-                statsCards[2].textContent = '₹' + weeklyRevenue.toLocaleString();
+                statsCards[2].textContent = formatBalance(weeklyRevenue);
                 statsCards[3].textContent = uniqueClients;
             }
         }
